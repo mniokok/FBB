@@ -103,8 +103,9 @@ at the pool level — the pool's job is variety and redundancy, not mass.
 
 - With N ≥ 4, any single VM can be drained, recycled, or fail without an
   outage: the remaining N−1 ≥ 3 VMs still form complete paths.
-- Periodic recycling (§6) rotates VMs out **one at a time**, never dropping
-  the pool below the minimum tier.
+- Periodic recycling (§6.2) rotates VMs out **one at a time** — each
+  replacement boots from the golden image with a fresh identity — never
+  dropping the pool below the minimum tier.
 
 ### 3.4 Resources and scaling path
 
@@ -129,15 +130,42 @@ design.
 
 ## 4. Onion routing (Tor-like, internal)
 
-- The client builds a 3-hop path (like Tor: the path is negotiated **before**
-  data flows; each hop's symmetric key is established during circuit setup).
-- Each VM **peels one layer** and forwards — active hops, not passive
-  broadcast recipients. This is deliberately closer to Tor than a
-  broadcast-with-single-key scheme (which leaves middle nodes passive but
-  leaks timing/volume to all of them).
+### 4.1 Client-chosen paths
+
+As in Tor, **the client chooses the path**, not the host:
+
+1. The client fetches the **pool list**: the operator's published descriptor of
+   the running VMs (fingerprints, capabilities), signed with the operator's
+   permanent key — analogous to the Tor consensus.
+2. The client picks 3 distinct VMs (entry / middle / exit) and negotiates
+   circuit keys hop by hop. Each VM learns only its own neighbours; the
+   negotiation material is encrypted so the host cannot read the mapping.
+3. The host **assigns nothing**: it routes packets between VMs, but is never
+   told which three VMs form a given circuit.
+
+### 4.2 Onion layers and active hops
+
+- The client wraps each packet in 3 layers; each VM **peels one layer** and
+  forwards. Active hops, not passive broadcast recipients — deliberately
+  closer to Tor than a broadcast-with-single-key scheme (which leaves middle
+  nodes passive but leaks timing/volume to all of them).
 - 3 hops is the target; 3–5 is the reasonable range. More hops add isolation
   (one compromised VM ≠ the whole path) but diminishing returns on a single
   machine, because the host executes all hops anyway.
+
+### 4.3 Correlation analysis by observer
+
+| Observer | Sees | Can it correlate origin ↔ destination? |
+|---|---|---|
+| User's ISP | user ↔ FBB IP:443 | Never sees the destination at all (same as Mullvad) |
+| Destination-side observer | FBB IP ↔ destination | Never sees the user |
+| State (observes both ends) | timing/volume on both ends | Attempts matching; fixed cells + constant rate + mixnet make it **probabilistic, not deterministic** |
+| Host (root) | per-VM activity, which entry VM received the client, which exit VM sent traffic | **Does not know the circuit mapping** → cannot pair entry↔exit; residual activity signal diluted by cover traffic |
+
+Honest limit: "impossible" applies to the *readable* correlation. The host
+still sees which VMs are busy and when; constant-rate cover traffic makes
+that uninformative. Multi-hop across separate physical servers is what removes
+the last single-operator view entirely.
 
 ## 5. Traffic shaping: fixed-size cells + constant rate
 
@@ -156,18 +184,46 @@ rate, saying things in ciphertext."* Nothing correlatable, nothing readable.
 Cost: bandwidth is wasted when real traffic is low. On an internal bridge this
 is cheap — accepted trade-off.
 
-## 6. Keys: rotation instead of VM destruction
+## 6. VM identity and keys
+
+### 6.1 Two-layer keys (Tor model)
+
+- **Identity key — permanent for the VM's lifetime.** Each VM holds one
+  keypair used only to sign its public descriptor (fingerprint,
+  capabilities). It never changes while the VM lives. It identifies the
+  *node*, not the *user*: the fingerprint is public information, like a Tor
+  relay's identity. It lets paranoid users pin and verify that "the same VM
+  keeps behaving the same" over time — a verifiability feature, not a
+  privacy leak.
+- **Circuit keys — rotating.** Per-circuit keys are negotiated during circuit
+  setup (Diffie-Hellman per hop) and rotated periodically; discarded old keys
+  make previously written state unreadable **even to the VM itself**
+  (forward secrecy).
+
+The **operator** has its own permanent signing key for the pool list /
+consensus (like the Tor consensus signer), so clients can verify which VMs
+exist and what they claim to be.
+
+### 6.2 Recycling: cattle, not pets
 
 Instead of destroying/recreating VMs after every session (expensive):
 
-- **Periodic key rotation**: all session state is re-keyed; old keys are
-  discarded, so previously written state becomes unreadable **even to the VM
-  itself** (forward secrecy).
-- **Periodic VM recycling** (every N hours) on top: full cleanup, cheap
-  because it is rare.
+- **Periodic key rotation** keeps live state short-lived (old state dead).
+- **Periodic VM recycling** (every N hours): a recycled VM is replaced by a
+  new VM booted from the **same golden image** (reproducible build, identical
+  configuration), so the replacement behaves identically and is
+  behaviourally indistinguishable. The new VM gets a **fresh identity
+  keypair** and publishes a new descriptor; the old identity is discarded.
+  Clients treat pool churn as normal — Tor relays come and go too.
+- Recycling happens **one VM at a time**, never dropping the pool below the
+  minimum tier (§3.3).
 
-Balance: long-running VMs (low latency) + rotated keys (old state dead) +
-occasional recycling (no long-lived accumulation).
+What a VM "tells the host": only its public descriptor (fingerprint,
+capabilities). Memory stays SEV-encrypted; the host reads no contents.
+
+Balance: long-running VMs (low latency) + rotated circuit keys (old state
+dead) + occasional recycling with fresh identities (no long-lived
+accumulation).
 
 With SEV, the SEV key lives in the CPU (PSP), so cold-boot extraction of guest
 keys is impractical.
@@ -238,3 +294,7 @@ Root SSH access on the host is offered so users can verify the claims:
 - Circuit establishment protocol details (key exchange per hop).
 - Whether a separate network VM is needed or the host handles routing/NAT
   directly (current direction: host handles it, no extra VM).
+- Descriptor / pool-list format: exact fields (fingerprint, capabilities,
+  capacity), signing scheme, and how clients fetch and verify it.
+- Whether a recycled VM may reuse its predecessor's identity key for a grace
+  period (smooth client transition) or must always be brand-new (§6.2).
