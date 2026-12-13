@@ -122,7 +122,7 @@ Scaling order:
    4 GB → N = 4 (minimum), 16 GB → N ≈ 8, 32 GB → N ≈ 12–16, 64 GB → N ≈ 24+.
 2. **Horizontal (more servers):** add independent machines, each running its
    own pool. This restores distribution — compromising one machine ≠ all
-   (§10) — and enables opt-in multi-hop across servers.
+   (§11) — and enables opt-in multi-hop across servers.
 
 The host is **not** a VM: OpenBSD handles routing/NAT and VM lifecycle
 (vmd/vmctl) directly. There is no separate network/control VM in the minimum
@@ -272,7 +272,50 @@ Root SSH access on the host is offered so users can verify the claims:
   > and there are no logs. You see network metadata, whose correlation is broken
   > by the mixnet."
 
-## 10. Honest limits
+## 10. Compromised host: detectable substitution, not prevention
+
+A compromised host (root) will try to swap genuine VMs for fake/tampered ones
+that leak to the host or to a third party, breaking correlation. The guarantee
+is not that substitution is *impossible* — it is that it is **detectable and
+largely useless**:
+
+1. **SEV / SEV-SNP attestation.** The CPU (PSP) measures the guest's initial
+   memory at launch (measurement = hash of image + config) and signs an
+   attestation report with the AMD key chain. The client verifies the
+   measurement against the **published golden-image hash**. A substituted VM
+   running a different image produces a different measurement → rejected.
+2. **SEV-SNP runtime integrity.** The host cannot read or write guest memory
+   at runtime (encrypted private pages, encrypted page tables, reverse-map
+   table preventing remaps). A genuine VM cannot be read by the host, and the
+   host cannot inject into it. Secrets stay inside the CPU.
+3. **Reproducible builds.** Anyone can rebuild the golden image from source and
+   check that its hash matches the attested measurement. A genuine VM only does
+   what its public, verifiable code says.
+4. **Pinned operator signing key.** A compromised host could forge the pool
+   list. The client pins the operator's signing key out-of-band (like Tor's
+   root key) → the pool list cannot be forged.
+
+What a compromised host **still** does (honest residual):
+
+- Sees **timing/volume at the NIC** (metadata) — diluted by constant-rate
+  cover traffic; correlation broken by the mixnet.
+- Can **drop, delay, reorder** packets — not read them.
+- Residual trust in the **AMD PSP firmware**: if the CPU lies about SEV, the
+  guarantees above fall. This is the minimum trust in the vendor.
+- If the client does **not** pin the operator key, it can be fooled by a fake
+  pool list.
+
+Scenario "a VM that reports everything to the host or a third party": a genuine
+VM (correct measurement) leaks only what its code dictates — and that code is
+public. A fake VM is caught by the measurement. The host cannot force the guest
+to leak (with SEV-SNP it cannot read or write guest memory). What the host
+always sees is NIC flow — metadata, whose correlation the mixnet breaks.
+
+Note: **SEV-SNP** is what closes runtime tampering. OpenBSD vmd has SEV guest
+support from 7.6, but SNP support is more mature on KVM/Proxmox — this may tip
+the host decision toward Proxmox (§12).
+
+## 11. Honest limits
 
 1. **Trust in the operator** — centralized operation. Mitigated by open source,
    reproducible builds, published IaC, and the SSH verification scheme. Not
@@ -286,10 +329,12 @@ Root SSH access on the host is offered so users can verify the claims:
 4. **Not audited** — transparency replaces audits. Mullvad is audited and
    mature; FBB is verifiable and newer. Different trust model, stated plainly.
 
-## 11. Open decisions
+## 12. Open decisions
 
 - Final host: OpenBSD vmd vs Proxmox (prototype on a cheap VPS first, then
-  bare-metal AMD with SEV).
+  bare-metal AMD with SEV). Note: SEV-SNP runtime integrity (§10) is more
+  mature on KVM/Proxmox; OpenBSD vmd SEV (7.6+) may lack full SNP support —
+  this may tip the decision toward Proxmox.
 - Exact cell size and cover-traffic rate parameters (to be benchmarked).
 - Circuit establishment protocol details (key exchange per hop).
 - Whether a separate network VM is needed or the host handles routing/NAT
