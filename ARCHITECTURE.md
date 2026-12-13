@@ -35,20 +35,26 @@ machine itself, and SEV + no-logs + mixnet limit what a compromised host reveals
 
 ## 3. VM pool and topology
 
-**12 node VMs** on the host, minimal OS (single purpose, no desktop, small
-attack surface), each with SEV:
+### 3.1 Model: uniform, interchangeable pool
 
-| Role | Count | Function |
-|---|---|---|
-| Entry | 4 | Client connection (VLESS + REALITY on 443), peels first onion layer |
-| Middle | 4 | Peels one layer, forwards. Sees neither client nor destination |
-| Exit | 4 | Peels last layer, forwards to the internet. Sees destination, not client |
+All node VMs are **identical**: same minimal OS (single purpose, no desktop,
+small attack surface), same SEV, same forwarding daemon. The roles —
+**entry / middle / exit** — are **assigned per connection**, not baked into
+VM identities:
 
-- Each connection randomly picks **3 distinct VMs** (one per role):
-  4 × 4 × 4 = **64 route combinations**. Never the same triple twice in a row.
-- Roles are per-connection assignments, not fixed VM identities: any VM can
-  serve as any role in a different connection (more Tor-like, more varied).
-- On a smaller machine (16 GB RAM): reduce to 8 VMs. On 64 GB: 20+.
+| Role | Function |
+|---|---|
+| Entry | Accepts the client connection (VLESS + REALITY on 443), peels the first onion layer |
+| Middle | Peels one layer and forwards. Sees neither client nor destination |
+| Exit | Peels the last layer and forwards to the internet. Sees the destination, not the client |
+
+Each connection uses **3 distinct VMs** drawn from the pool, one per role.
+The same VM can be entry in connection A and exit in connection B — there is
+no per-connection state carried between connections (no logs, rotated keys).
+
+A uniform pool is strictly better than fixed role groups: with N interchangeable
+VMs the number of distinct ordered paths is **N × (N−1) × (N−2)**, versus
+4/4/4 fixed groups = 64. More variety for the same hardware.
 
 ```mermaid
 flowchart LR
@@ -66,6 +72,60 @@ flowchart LR
 
     style HOST stroke-dasharray: 5 5
 ```
+
+### 3.2 Minimum size — scalable by design
+
+The pool size **N is not fixed**: it scales with load and hardware. The
+minimum is set by two hard constraints:
+
+1. **Topological floor:** a 3-hop path requires 3 distinct VMs → N ≥ 3.
+2. **Redundancy floor:** if one VM is down or mid-recycle, the service must
+   keep serving → N − 1 ≥ 3 → **N ≥ 4**.
+
+N = 3 works topologically but is fragile: a single VM failure takes the whole
+service down, and there is only one route triple (6 ordered permutations) —
+every connection runs on the same three VMs. **The minimum supported size is
+N = 4.**
+
+| Tier | N | Ordered paths N×(N−1)×(N−2) | Survives 1 VM down | Use |
+|---|---|---|---|---|
+| Floor (unsupported) | 3 | 6 | no | Explains why 4 is the minimum |
+| **Minimum** | **4** | 24 | yes | MVP / smallest deployable |
+| Recommended | 8 | 336 | yes | First real deployment |
+| Standard | 12 | 1 320 | yes | Target for a single 32 GB machine |
+| Large | 16–32 | 3 270–29 720 | yes | Bigger machine, or split across servers |
+
+Honest note: Tor's anonymity set is thousands of relays; our pool is smaller
+by design. The mixnet and cover traffic compensate at the traffic level, not
+at the pool level — the pool's job is variety and redundancy, not mass.
+
+### 3.3 Redundancy and recycling
+
+- With N ≥ 4, any single VM can be drained, recycled, or fail without an
+  outage: the remaining N−1 ≥ 3 VMs still form complete paths.
+- Periodic recycling (§6) rotates VMs out **one at a time**, never dropping
+  the pool below the minimum tier.
+
+### 3.4 Resources and scaling path
+
+Per-VM budget (design target, **to be benchmarked**):
+
+- Minimal OS + one daemon: ~256–512 MB RAM, 1 vCPU.
+- Capacity: an onion forwarder is crypto + packet forwarding; expect hundreds
+  to ~1k concurrent connections per VM before saturation. The real number
+  comes from benchmarking, not from this document.
+
+Scaling order:
+
+1. **Vertical (same machine):** raise N within RAM/CPU. Indicative mapping:
+   4 GB → N = 4 (minimum), 16 GB → N ≈ 8, 32 GB → N ≈ 12–16, 64 GB → N ≈ 24+.
+2. **Horizontal (more servers):** add independent machines, each running its
+   own pool. This restores distribution — compromising one machine ≠ all
+   (§10) — and enables opt-in multi-hop across servers.
+
+The host is **not** a VM: OpenBSD handles routing/NAT and VM lifecycle
+(vmd/vmctl) directly. There is no separate network/control VM in the minimum
+design.
 
 ## 4. Onion routing (Tor-like, internal)
 
