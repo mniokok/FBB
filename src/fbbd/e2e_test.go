@@ -3,7 +3,9 @@ package fbbd
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -42,49 +44,52 @@ func TestSealOpenRoundTrip(t *testing.T) {
 	if !bytes.Equal(got, plain) {
 		t.Fatalf("round trip mismatch: %q != %q", got, plain)
 	}
-
 	wrong := bytes.Repeat([]byte{0xCD}, 32)
 	if _, err := Open(wrong, sealed); err == nil {
 		t.Fatal("Open with wrong key should fail")
 	}
 }
 
-// TestEndToEndThreeHops runs entry -> middle -> exit in-process and checks
-// the exit receives the exact payload.
+// TestEndToEndThreeHops runs entry -> middle -> exit in-process with
+// per-circuit DH key derivation and checks the exit receives the payload.
 func TestEndToEndThreeHops(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	k1 := bytes.Repeat([]byte{0x11}, 32)
-	k2 := bytes.Repeat([]byte{0x22}, 32)
-	k3 := bytes.Repeat([]byte{0x33}, 32)
+	privs := make([][]byte, 3)
+	pubs := make([][]byte, 3)
+	for i := range privs {
+		privs[i] = bytes.Repeat([]byte{byte(0x11 + i)}, 32)
+		k, err := ecdh.X25519().NewPrivateKey(privs[i])
+		if err != nil {
+			t.Fatalf("newpriv: %v", err)
+		}
+		pubs[i] = k.PublicKey().Bytes()
+	}
 
-	// Exit first so its address is known, then middle, then entry.
 	delivered := make(chan []byte, 1)
 	exitAddr := startNode(t, ctx, NodeConfig{
 		ListenAddr: "127.0.0.1:0",
 		NextAddr:   "",
-		Key:        k3,
+		DHPriv:     privs[2],
 		OnDeliver:  func(p []byte) { delivered <- p },
 	})
-
 	midAddr := startNode(t, ctx, NodeConfig{
 		ListenAddr: "127.0.0.1:0",
 		NextAddr:   exitAddr,
-		Key:        k2,
+		DHPriv:     privs[1],
 	})
-
 	entryAddr := startNode(t, ctx, NodeConfig{
 		ListenAddr: "127.0.0.1:0",
 		NextAddr:   midAddr,
-		Key:        k1,
+		DHPriv:     privs[0],
 	})
 
-	payload := []byte("fbb m1: onion routing works end to end")
+	payload := []byte("fbb m2: DH-derived circuit keys end to end")
 	hops := []Hop{
-		{NextAddr: midAddr, Key: k1},
-		{NextAddr: exitAddr, Key: k2},
-		{NextAddr: "", Key: k3},
+		{NextAddr: midAddr, DHPub: pubs[0]},
+		{NextAddr: exitAddr, DHPub: pubs[1]},
+		{NextAddr: "", DHPub: pubs[2]},
 	}
 
 	if err := SendClientPayload(entryAddr, payload, hops); err != nil {
@@ -101,41 +106,65 @@ func TestEndToEndThreeHops(t *testing.T) {
 	}
 }
 
-// TestIntermediateSeesOnlyCiphertext checks that the payload string does not
-// appear in the raw bytes a middle hop forwards.
-func TestIntermediateSeesOnlyCiphertext(t *testing.T) {
-	k1 := bytes.Repeat([]byte{0x11}, 32)
-	k2 := bytes.Repeat([]byte{0x22}, 32)
-	k3 := bytes.Repeat([]byte{0x33}, 32)
+// TestCoverTraffic checks that cover cells flow at a constant rate with no
+// client traffic.
+func TestCoverTraffic(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
-	midAddr := "unused" // Wrap does not dial; it only builds layers
-	payload := []byte("secret-plan-42")
-	hops := []Hop{
-		{NextAddr: midAddr, Key: k1},
-		{NextAddr: midAddr, Key: k2},
-		{NextAddr: "", Key: k3},
-	}
+	var covers atomic.Int64
+	priv := bytes.Repeat([]byte{0x42}, 32)
 
-	sealed, err := Wrap(payload, hops)
-	if err != nil {
-		t.Fatalf("Wrap: %v", err)
-	}
-	if bytes.Contains(sealed, payload) {
-		t.Fatal("payload visible in outermost sealed layer")
-	}
+	exitAddr := startNode(t, ctx, NodeConfig{
+		ListenAddr: "127.0.0.1:0",
+		NextAddr:   "",
+		DHPriv:     priv,
+		OnCover:    func() { covers.Add(1) },
+	})
+	midAddr := startNode(t, ctx, NodeConfig{
+		ListenAddr: "127.0.0.1:0",
+		NextAddr:   exitAddr,
+		DHPriv:     priv,
+		CoverEvery: 50 * time.Millisecond,
+	})
+	startNode(t, ctx, NodeConfig{
+		ListenAddr: "127.0.0.1:0",
+		NextAddr:   midAddr,
+		DHPriv:     priv,
+		CoverEvery: 50 * time.Millisecond,
+	})
 
-	// The middle layer (what the entry forwards) must also hide the payload.
-	midSealed, err := Seal(k2, append(padAddrForTest(midAddr), payload...))
-	if err != nil {
-		t.Fatalf("Seal mid: %v", err)
-	}
-	if bytes.Contains(midSealed, payload) {
-		t.Fatal("payload visible in middle sealed layer")
+	time.Sleep(350 * time.Millisecond)
+	if got := covers.Load(); got < 3 {
+		t.Fatalf("cover cells received = %d, want >= 3", got)
 	}
 }
 
-func padAddrForTest(addr string) []byte {
-	var b [AddrLen]byte
-	copy(b[:], addr)
-	return b[:]
+// TestIntermediateSeesOnlyCiphertext checks the payload does not appear in
+// the raw circuit bytes built for the path.
+func TestIntermediateSeesOnlyCiphertext(t *testing.T) {
+	priv := bytes.Repeat([]byte{0x55}, 32)
+	k, err := ecdh.X25519().NewPrivateKey(priv)
+	if err != nil {
+		t.Fatalf("newpriv: %v", err)
+	}
+	pub := k.PublicKey().Bytes()
+
+	payload := []byte("secret-plan-42")
+	hops := []Hop{
+		{NextAddr: "a:1", DHPub: pub},
+		{NextAddr: "b:2", DHPub: pub},
+		{NextAddr: "", DHPub: pub},
+	}
+
+	createBody, dataBody, err := BuildCircuitPayload(payload, hops)
+	if err != nil {
+		t.Fatalf("BuildCircuitPayload: %v", err)
+	}
+	if bytes.Contains(dataBody, payload) {
+		t.Fatal("payload visible in circuit bytes")
+	}
+	if len(createBody) != 32 {
+		t.Fatalf("create body length = %d, want 32", len(createBody))
+	}
 }

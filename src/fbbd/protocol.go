@@ -1,14 +1,18 @@
-// Package fbbd is the FBB onion-routing protocol (M1 prototype).
+// Package fbbd is the FBB onion-routing protocol (M2 prototype).
 //
 // Every cell on the wire is exactly CellSize bytes, regardless of the real
-// traffic it carries. Each hop peels one AES-GCM layer and forwards the
-// remainder to its next hop. No hop sees both ends of the path.
+// traffic it carries. Circuits are established Tor-style: the client sends a
+// CREATE cell with its ephemeral X25519 public key, each hop derives a
+// symmetric circuit key via DH, and nodes peel one AES-GCM layer per hop.
+// Cover traffic keeps the wire busy at a constant rate.
 package fbbd
 
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"io"
 )
@@ -18,7 +22,10 @@ const CellSize = 512
 
 // Cell types.
 const (
-	TypeData byte = 1
+	TypeData    byte = 1 // payload cell (AEAD-sealed)
+	TypeCreate  byte = 2 // circuit bootstrap: client's ephemeral DH public key
+	TypeKeyDist byte = 3 // next hop's client ephemeral DH public key
+	TypeCover   byte = 4 // cover traffic: padding, no payload
 )
 
 // AddrLen is the fixed length of an embedded next-hop address.
@@ -88,6 +95,20 @@ func UnmarshalCell(r io.Reader) (Cell, error) {
 	c.Type = buf[0]
 	copy(c.Body[:], buf[1:])
 	return c, nil
+}
+
+// DeriveKey derives a 32-byte circuit key from an X25519 shared secret using
+// HKDF-SHA256 (single extract-then-expand block; no external dependency).
+func DeriveKey(shared, info []byte) []byte {
+	extract := hmacSHA256(nil, shared)
+	expand := hmacSHA256(extract, append(append([]byte{}, info...), 0x01))
+	return expand[:32]
+}
+
+func hmacSHA256(key, data []byte) []byte {
+	h := hmac.New(sha256.New, key)
+	h.Write(data)
+	return h.Sum(nil)
 }
 
 // sealBody packs a sealed payload into a cell body (length-prefixed, padded).

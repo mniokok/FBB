@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"time"
 
 	"fbbd"
 )
@@ -16,13 +17,14 @@ import (
 func main() {
 	listen := flag.String("listen", "127.0.0.1:0", "address to listen on (host:port)")
 	next := flag.String("next", "", "next hop address (host:port); empty = exit node")
-	keyHex := flag.String("key", "", "32-byte hop key, hex-encoded")
+	dhpriv := flag.String("dhpriv", "", "32-byte X25519 private key seed, hex-encoded")
+	cover := flag.Duration("cover", 200*time.Millisecond, "cover-traffic interval (0 disables)")
 	exit := flag.Bool("exit", false, "mark this node as the exit (deliver payload to stdout)")
 	flag.Parse()
 
-	key, err := hex.DecodeString(*keyHex)
+	priv, err := hex.DecodeString(*dhpriv)
 	if err != nil {
-		log.Fatalf("fbbnode: bad key: %v", err)
+		log.Fatalf("fbbnode: bad dhpriv: %v", err)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -31,7 +33,8 @@ func main() {
 	cfg := fbbd.NodeConfig{
 		ListenAddr: *listen,
 		NextAddr:   *next,
-		Key:        key,
+		DHPriv:     priv,
+		CoverEvery: *cover,
 		Logger:     log.Default(),
 	}
 	if *exit {

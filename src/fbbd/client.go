@@ -1,39 +1,86 @@
 package fbbd
 
-import "net"
+import (
+	"crypto/ecdh"
+	"crypto/rand"
+	"errors"
+	"net"
+)
 
 // Hop is one layer of the path as chosen by the client (Tor-style: the
-// client knows every hop address and negotiates its key).
+// client knows every hop address and its static DH public key).
 type Hop struct {
 	NextAddr string // address of the next hop; "" for the exit
-	Key      []byte // 32-byte key for this layer
+	DHPub    []byte // 32-byte X25519 public key of this hop
 }
 
-// Wrap builds the nested sealed payload for a path entry -> ... -> exit.
-// Layers are applied from the inside out, so the outermost layer belongs to
-// the entry hop. Each layer's plaintext is: padded next-hop address || the
-// next layer's sealed payload.
-func Wrap(payload []byte, hops []Hop) ([]byte, error) {
+// BuildCircuitPayload builds the circuit for the given path. It returns the
+// CREATE body (the client's ephemeral public key for the entry hop) and the
+// first DATA body (sealed for the entry). Each hop gets its own ephemeral
+// X25519 keypair; the circuit key is HKDF(DH(client, hop)).
+func BuildCircuitPayload(payload []byte, hops []Hop) (createBody, dataBody []byte, err error) {
+	if len(hops) == 0 {
+		return nil, nil, errors.New("fbbd: empty path")
+	}
+	privs := make([]*ecdh.PrivateKey, len(hops))
+	keys := make([][]byte, len(hops))
+	for i, h := range hops {
+		priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+		if err != nil {
+			return nil, nil, err
+		}
+		privs[i] = priv
+		pub, err := ecdh.X25519().NewPublicKey(h.DHPub)
+		if err != nil {
+			return nil, nil, err
+		}
+		shared, err := priv.ECDH(pub)
+		if err != nil {
+			return nil, nil, err
+		}
+		keys[i] = DeriveKey(shared, []byte("fbb-m2"))
+	}
+
+	// Build layers from the inside out.
+	// Exit layer plaintext: [zero address][payload].
 	sealed := payload
-	for i := len(hops) - 1; i >= 0; i-- {
-		plain := make([]byte, 0, AddrLen+len(sealed))
+	plain := make([]byte, 0, AddrLen+len(sealed))
+	var zero [AddrLen]byte
+	plain = append(plain, zero[:]...)
+	plain = append(plain, sealed...)
+	sealed, err = Seal(keys[len(hops)-1], plain)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Intermediate/entry layer plaintext:
+	// [next address][next client ephemeral public key][sealed remainder].
+	for i := len(hops) - 2; i >= 0; i-- {
+		plain := make([]byte, 0, AddrLen+32+len(sealed))
 		var addr [AddrLen]byte
 		copy(addr[:], hops[i].NextAddr)
 		plain = append(plain, addr[:]...)
+		plain = append(plain, privs[i+1].PublicKey().Bytes()...)
 		plain = append(plain, sealed...)
-		s, err := Seal(hops[i].Key, plain)
+		sealed, err = Seal(keys[i], plain)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		sealed = s
 	}
-	return sealed, nil
+
+	create := Cell{Type: TypeCreate}
+	copy(create.Body[:], privs[0].PublicKey().Bytes())
+	body, err := sealBody(sealed)
+	if err != nil {
+		return nil, nil, err
+	}
+	data := Cell{Type: TypeData, Body: body}
+	return create.Body[:32], data.Body[:], nil
 }
 
-// SendClientPayload wraps payload for the given hops and sends it to the
-// entry hop. Returns after the cell has been written.
+// SendClientPayload builds the circuit for the given hops and sends it to
+// the entry hop: CREATE (client's ephemeral public key) then DATA.
 func SendClientPayload(entryAddr string, payload []byte, hops []Hop) error {
-	sealed, err := Wrap(payload, hops)
+	createBody, dataBody, err := BuildCircuitPayload(payload, hops)
 	if err != nil {
 		return err
 	}
@@ -42,11 +89,13 @@ func SendClientPayload(entryAddr string, payload []byte, hops []Hop) error {
 		return err
 	}
 	defer conn.Close()
-	body, err := sealBody(sealed)
-	if err != nil {
+	create := Cell{Type: TypeCreate}
+	copy(create.Body[:], createBody)
+	if _, err := conn.Write(create.Marshal()); err != nil {
 		return err
 	}
-	cell := Cell{Type: TypeData, Body: body}
-	_, err = conn.Write(cell.Marshal())
+	data := Cell{Type: TypeData}
+	copy(data.Body[:], dataBody)
+	_, err = conn.Write(data.Marshal())
 	return err
 }
