@@ -4,10 +4,15 @@ A privacy-focused VPN built for the "real privacy" niche: maximum anonymity,
 no-logs **by architecture** (not by policy), and transparency instead of audits.
 
 > [!IMPORTANT]
-> **Status: design phase + M1 prototype.** This repository contains the
-> conceptual/architecture documentation and a first protocol prototype in
-> `src/fbbd` (Go): fixed-size cells, 3-hop onion routing, client-chosen
-> paths, tested locally. SEV/hardware integration comes later.
+> **Status: design phase + prototypes.** This repository is the **concept and
+> design hub** for FBB (architecture, positioning, decisions). The code lives
+> in two companion repos:
+>
+> - **[fbb-server](https://github.com/mniokok/fbb-server)** — server-side
+>   onion-routing protocol and node binaries (Go).
+> - **[fbb-client](https://github.com/mniokok/fbb-client)** — CLI client (Go).
+>
+> Prototypes are tested locally; SEV/hardware integration comes later.
 
 ## What it is
 

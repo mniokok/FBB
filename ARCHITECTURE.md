@@ -75,6 +75,10 @@ flowchart LR
     style HOST stroke-dasharray: 5 5
 ```
 
+Port note: 443 is the production default (DPI resistance with VLESS+REALITY),
+but the listening port is **configurable per deployment** — e.g. for testing
+alongside other services that already occupy 443.
+
 ### 3.2 Minimum size — scalable by design
 
 The pool size **N is not fixed**: it scales with load and hardware. The
@@ -199,7 +203,8 @@ the last single-operator view entirely.
   adopting it wholesale adds a Rust dependency and its own node model.
 - **Loopix** (C): low-latency mixnet, similar story.
 
-Decision: a custom minimal daemon (Go, prototyped in `src/fbbd`) — less
+Decision: a custom minimal daemon (Go, prototyped in the
+[fbb-server](https://github.com/mniokok/fbb-server) repo) — less
 effort than adapting Tor/Nym in a controlled internal environment, and
 exactly the properties wanted (fixed cells, constant rate, no logs). Ideas
 borrowed from the sphinx packet format and Tor's cell protocol.
