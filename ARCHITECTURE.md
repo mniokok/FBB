@@ -20,10 +20,12 @@ privacy. Speed matters less than not being correlatable.
 
 ## 2. Host
 
-- **OpenBSD with `vmd`** (chosen direction), SEV support from 7.6+ (guest and
-  hypervisor), `wg(4)` WireGuard in kernel since 6.8 for internal links if needed.
-- Alternative considered: **Proxmox** (KVM, mature SEV). Proxmox is the
-  pragmatic fallback if vmd/SEV proves rough in practice.
+- **Proxmox (KVM)** — chosen. Mature SEV / SEV-ES / SEV-SNP support with
+  attestation; AMD EPYC bare-metal target; easy VM lifecycle (`qm`) for the
+  pool, recycling, and reproducibility tooling.
+- Alternative considered: **OpenBSD with `vmd`** — smaller host attack
+  surface, but SEV only since 7.6 and no SNP; kept as a possible future
+  experiment, not the default.
 - The host runs **all** VMs on **one physical machine** (single-node goal).
   Multiple independent servers may be added later: compromising one ≠ all,
   and multi-hop across servers becomes an opt-in for paranoid users.
@@ -64,7 +66,7 @@ flowchart LR
     X --> I((Internet))
     I -.-> X -.-> M -.-> E -.-> C
 
-    subgraph HOST[Single physical machine — OpenBSD host, SEV]
+    subgraph HOST[Single physical machine — Proxmox host, SEV]
         E
         M
         X
@@ -124,9 +126,27 @@ Scaling order:
    own pool. This restores distribution — compromising one machine ≠ all
    (§11) — and enables opt-in multi-hop across servers.
 
-The host is **not** a VM: OpenBSD handles routing/NAT and VM lifecycle
-(vmd/vmctl) directly. There is no separate network/control VM in the minimum
+The host is **not** a VM: Proxmox handles routing/NAT and VM lifecycle
+(`qm`) directly. There is no separate network/control VM in the minimum
 design.
+
+### 3.5 Guest OS
+
+The guest OS choice is free with respect to SEV — SEV/SEV-SNP encrypt guest
+memory transparently at the hypervisor level; any guest kernel works (SEV-ES/SNP
+guest support needs a recent Linux kernel). The decision is about attack
+surface and tooling:
+
+- **Decision: minimal Linux (Alpine) running only the `fbbnode` daemon.**
+  Tiny base image, musl, small CVE surface, easy to make reproducible; the
+  whole guest image is published and rebuildable (measurement = image hash,
+  §10). Kernel + daemon + init only: no desktop, no extra services.
+- **Future option: unikernel** (daemon compiled with a library OS: boot in
+  milliseconds, single address space, minimal surface). Promising for the
+  ephemeral model, but needs validation against SEV-SNP attestation — an
+  experiment, not the default.
+- OpenBSD guests remain possible (SEV is transparent to them too), but Linux
+  guests keep SEV-SNP guest support and tooling simpler.
 
 ## 4. Onion routing (Tor-like, internal)
 
@@ -166,6 +186,23 @@ Honest limit: "impossible" applies to the *readable* correlation. The host
 still sees which VMs are busy and when; constant-rate cover traffic makes
 that uninformative. Multi-hop across separate physical servers is what removes
 the last single-operator view entirely.
+
+### 4.4 Existing onion-routing tools (considered, not adopted)
+
+- **Tor** (C): battle-tested, but its protocol assumes a public distributed
+  network (consensus, directory authorities, guard/middle/exit selection).
+  Running Tor inside each VM would be heavy (GBs of RAM per relay) and would
+  not give constant-rate cover traffic or SEV attestation integration for
+  free.
+- **Nym / sphinx** (Rust): fixed-size packets, cover traffic, latency-based
+  mixing — closest to FBB's goals. Worth borrowing its packet-format ideas;
+  adopting it wholesale adds a Rust dependency and its own node model.
+- **Loopix** (C): low-latency mixnet, similar story.
+
+Decision: a custom minimal daemon (Go, prototyped in `src/fbbd`) — less
+effort than adapting Tor/Nym in a controlled internal environment, and
+exactly the properties wanted (fixed cells, constant rate, no logs). Ideas
+borrowed from the sphinx packet format and Tor's cell protocol.
 
 ## 5. Traffic shaping: fixed-size cells + constant rate
 
@@ -263,7 +300,8 @@ jurisdiction outside the 5/9/14 Eyes alliances.
 
 Root SSH access on the host is offered so users can verify the claims:
 
-- `vmd` memory dump of a guest → **ciphertext** (SEV). Root cannot read contents.
+- Guest memory dump (Proxmox `qm` save / QEMU dump) → **ciphertext** (SEV).
+  Root cannot read contents.
 - No log files exist to inspect (no logs by architecture).
 - Root **does** see host metadata: process list, network config, VM configs,
   traffic timing/volume at the NIC. The honest claim is therefore:
@@ -331,10 +369,9 @@ the host decision toward Proxmox (§12).
 
 ## 12. Open decisions
 
-- Final host: OpenBSD vmd vs Proxmox (prototype on a cheap VPS first, then
-  bare-metal AMD with SEV). Note: SEV-SNP runtime integrity (§10) is more
-  mature on KVM/Proxmox; OpenBSD vmd SEV (7.6+) may lack full SNP support —
-  this may tip the decision toward Proxmox.
+- ~~Final host~~ — **decided: Proxmox** (KVM, mature SEV-SNP, §2). OpenBSD
+  vmd kept as a future experiment. Prototype path: cheap VPS without SEV
+  first, then bare-metal AMD EPYC.
 - Exact cell size and cover-traffic rate parameters (to be benchmarked).
 - Circuit establishment protocol details (key exchange per hop).
 - Whether a separate network VM is needed or the host handles routing/NAT
