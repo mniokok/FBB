@@ -15,10 +15,10 @@ type Hop struct {
 }
 
 // BuildCircuitPayload builds the circuit for the given path. It returns the
-// CREATE body (the client's ephemeral public key for the entry hop) and the
-// first DATA body (sealed for the entry). Each hop gets its own ephemeral
-// X25519 keypair; the circuit key is HKDF(DH(client, hop)).
-func BuildCircuitPayload(payload []byte, hops []Hop) (createBody, dataBody []byte, err error) {
+// CREATE body (the client's ephemeral public key for the entry hop, followed
+// by the api key) and the first DATA body (sealed for the entry). Each hop
+// gets its own ephemeral X25519 keypair; the circuit key is HKDF(DH(client, hop)).
+func BuildCircuitPayload(payload []byte, hops []Hop, apiKey string) (createBody, dataBody []byte, err error) {
 	if len(hops) == 0 {
 		return nil, nil, errors.New("fbbd: empty path")
 	}
@@ -69,18 +69,19 @@ func BuildCircuitPayload(payload []byte, hops []Hop) (createBody, dataBody []byt
 
 	create := Cell{Type: TypeCreate}
 	copy(create.Body[:], privs[0].PublicKey().Bytes())
+	copy(create.Body[32:], apiKey)
 	body, err := sealBody(sealed)
 	if err != nil {
 		return nil, nil, err
 	}
 	data := Cell{Type: TypeData, Body: body}
-	return create.Body[:32], data.Body[:], nil
+	return create.Body[: 32+len(apiKey)], data.Body[:], nil
 }
 
 // SendClientPayload builds the circuit for the given hops and sends it to
-// the entry hop: CREATE (client's ephemeral public key) then DATA.
-func SendClientPayload(entryAddr string, payload []byte, hops []Hop) error {
-	createBody, dataBody, err := BuildCircuitPayload(payload, hops)
+// the entry hop: CREATE (client's ephemeral public key + api key) then DATA.
+func SendClientPayload(entryAddr string, payload []byte, hops []Hop, apiKey string) error {
+	createBody, dataBody, err := BuildCircuitPayload(payload, hops, apiKey)
 	if err != nil {
 		return err
 	}

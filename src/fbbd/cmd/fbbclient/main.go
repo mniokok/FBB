@@ -7,13 +7,14 @@ import (
 	"log"
 	"strings"
 
-	"fbbd"
+	"github.com/mniokok/FBB/src/fbbd"
 )
 
 func main() {
 	entry := flag.String("entry", "127.0.0.1:8001", "entry hop address (host:port)")
 	path := flag.String("path", "", "comma-separated hop addresses, entry first")
 	dhpubs := flag.String("dhpubs", "", "comma-separated 32-byte hop DH public keys, hex, entry first")
+	apiKey := flag.String("apikey", "", "api key sent in the CREATE cell (billing identifier)")
 	payload := flag.String("payload", "hello via fbb", "payload to send")
 	flag.Parse()
 
@@ -36,7 +37,7 @@ func main() {
 		hops[i] = fbbd.Hop{NextAddr: next, DHPub: pub}
 	}
 
-	if err := fbbd.SendClientPayload(*entry, []byte(*payload), hops); err != nil {
+	if err := fbbd.SendClientPayload(*entry, []byte(*payload), hops, *apiKey); err != nil {
 		log.Fatalf("fbbclient: %v", err)
 	}
 }

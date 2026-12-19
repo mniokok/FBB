@@ -104,6 +104,9 @@ func handleConn(conn net.Conn, cfg NodeConfig, dh *ecdh.PrivateKey) {
 				return
 			}
 			circKey = DeriveKey(shared, []byte("fbb-m2"))
+			// For TypeCreate, bytes after the public key are the client's
+			// api key (billing identifier, no personal data). Accepted and
+			// ignored for now; no logs keep it that way.
 		case TypeData:
 			if circKey == nil {
 				return

@@ -92,7 +92,7 @@ func TestEndToEndThreeHops(t *testing.T) {
 		{NextAddr: "", DHPub: pubs[2]},
 	}
 
-	if err := SendClientPayload(entryAddr, payload, hops); err != nil {
+	if err := SendClientPayload(entryAddr, payload, hops, ""); err != nil {
 		t.Fatalf("SendClientPayload: %v", err)
 	}
 
@@ -157,7 +157,7 @@ func TestIntermediateSeesOnlyCiphertext(t *testing.T) {
 		{NextAddr: "", DHPub: pub},
 	}
 
-	createBody, dataBody, err := BuildCircuitPayload(payload, hops)
+	createBody, dataBody, err := BuildCircuitPayload(payload, hops, "")
 	if err != nil {
 		t.Fatalf("BuildCircuitPayload: %v", err)
 	}
@@ -166,5 +166,17 @@ func TestIntermediateSeesOnlyCiphertext(t *testing.T) {
 	}
 	if len(createBody) != 32 {
 		t.Fatalf("create body length = %d, want 32", len(createBody))
+	}
+
+	// With an api key, the CREATE body carries it after the public key.
+	createBody, _, err = BuildCircuitPayload(payload, hops, "fbb-test-key")
+	if err != nil {
+		t.Fatalf("BuildCircuitPayload: %v", err)
+	}
+	if len(createBody) != 32+len("fbb-test-key") {
+		t.Fatalf("create body length = %d, want %d", len(createBody), 32+len("fbb-test-key"))
+	}
+	if !bytes.Equal(createBody[32:], []byte("fbb-test-key")) {
+		t.Fatal("api key not carried in CREATE body")
 	}
 }

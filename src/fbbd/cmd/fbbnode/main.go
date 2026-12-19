@@ -11,7 +11,7 @@ import (
 	"os/signal"
 	"time"
 
-	"fbbd"
+	"github.com/mniokok/FBB/src/fbbd"
 )
 
 func main() {
