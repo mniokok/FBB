@@ -4,8 +4,10 @@ A privacy-focused VPN built for the "real privacy" niche: maximum anonymity,
 no-logs **by architecture** (not by policy), and transparency instead of audits.
 
 > [!IMPORTANT]
-> **Status: design phase.** This repository currently contains only the
-> conceptual/architecture documentation. Source code will follow in this repo.
+> **Status: design phase + M1 prototype.** This repository contains the
+> conceptual/architecture documentation and a first protocol prototype in
+> `src/fbbd` (Go): fixed-size cells, 3-hop onion routing, client-chosen
+> paths, tested locally. SEV/hardware integration comes later.
 
 ## What it is
 

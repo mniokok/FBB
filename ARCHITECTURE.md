@@ -343,3 +343,7 @@ the host decision toward Proxmox (§12).
   capacity), signing scheme, and how clients fetch and verify it.
 - Whether a recycled VM may reuse its predecessor's identity key for a grace
   period (smooth client transition) or must always be brand-new (§6.2).
+- Qubes OS as an alternative host: conceptually aligned (many VMs on one
+  machine), but it runs on Xen, whose SEV support is partial and recent
+  (qubes-issues #6105 open since 2020; Xen SEV ~2024, no SNP). Not a primary
+  candidate — Proxmox/KVM remains the default for SEV-SNP maturity.
